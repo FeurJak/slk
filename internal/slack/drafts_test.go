@@ -276,6 +276,26 @@ func TestSendDraft_PostsDraftFields(t *testing.T) {
 	}
 }
 
+// The draft path's hand-rolled form carries metadata too; SendDraft
+// itself never has any, so its form has no metadata field.
+func TestPostMessage_DraftFormCarriesMetadata(t *testing.T) {
+	c, ds := newDraftServer(t, map[string][]string{"chat.postMessage": {`{"ok":true,"ts":"5.0"}`, `{"ok":true,"ts":"6.0"}`}})
+	ref := DraftRef{ID: "Dr1", LastUpdatedTS: "1795617850.177844"}
+	if _, _, err := c.postMessage(context.Background(), "C1", "", "hi", false, &ref, testMetadata()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := c.SendDraft(context.Background(), "C1", "", "hi", false, ref); err != nil {
+		t.Fatal(err)
+	}
+	forms := ds.forms["chat.postMessage"]
+	if forms[0].Get("draft_id") != "Dr1" || forms[0].Get("metadata") != testMetadataJSON {
+		t.Errorf("draft post with metadata = %v", forms[0])
+	}
+	if _, ok := forms[1]["metadata"]; ok {
+		t.Errorf("SendDraft sent metadata: %v", forms[1])
+	}
+}
+
 func TestSendDraft_RefusalIsSlackErrorResponse(t *testing.T) {
 	c, _ := newDraftServer(t, map[string][]string{"chat.postMessage": {`{"ok":false,"error":"draft_already_sent"}`}})
 	_, _, err := c.SendDraft(context.Background(), "C1", "", "hi", false, DraftRef{ID: "Dr1"})

@@ -153,27 +153,30 @@ func (s *agentSession) permalink(channelID, ts, threadTS string) string {
 // agentMessage is one message as the agent commands print them. Text is
 // Slack's mrkdwn as sent (mentions as <@U…>); TextPlain is the same
 // with mentions, links and entities flattened to what a reader sees,
-// including a forwarded message's shared text.
+// including a forwarded message's shared text. Metadata is the
+// message's metadata when Slack returned any (history and thread ask
+// for it; search results never carry it).
 type agentMessage struct {
-	ChannelID   string          `json:"channel_id"`
-	ChannelName string          `json:"channel_name,omitempty"`
-	ChannelType string          `json:"channel_type,omitempty"`
-	TS          string          `json:"ts"`
-	ThreadTS    string          `json:"thread_ts,omitempty"`
-	Time        string          `json:"time"`
-	UserID      string          `json:"user_id,omitempty"`
-	UserName    string          `json:"user_name,omitempty"`
-	UserHandle  string          `json:"user_handle,omitempty"`
-	BotID       string          `json:"bot_id,omitempty"`
-	Subtype     string          `json:"subtype,omitempty"`
-	Text        string          `json:"text"`
-	TextPlain   string          `json:"text_plain"`
-	ReplyCount  int             `json:"reply_count,omitempty"`
-	Edited      bool            `json:"edited,omitempty"`
-	Reactions   []agentReaction `json:"reactions,omitempty"`
-	Files       []agentFile     `json:"files,omitempty"`
-	Permalink   string          `json:"permalink,omitempty"`
-	Replies     []agentMessage  `json:"replies,omitempty"`
+	ChannelID   string               `json:"channel_id"`
+	ChannelName string               `json:"channel_name,omitempty"`
+	ChannelType string               `json:"channel_type,omitempty"`
+	TS          string               `json:"ts"`
+	ThreadTS    string               `json:"thread_ts,omitempty"`
+	Time        string               `json:"time"`
+	UserID      string               `json:"user_id,omitempty"`
+	UserName    string               `json:"user_name,omitempty"`
+	UserHandle  string               `json:"user_handle,omitempty"`
+	BotID       string               `json:"bot_id,omitempty"`
+	Subtype     string               `json:"subtype,omitempty"`
+	Text        string               `json:"text"`
+	TextPlain   string               `json:"text_plain"`
+	ReplyCount  int                  `json:"reply_count,omitempty"`
+	Edited      bool                 `json:"edited,omitempty"`
+	Reactions   []agentReaction      `json:"reactions,omitempty"`
+	Files       []agentFile          `json:"files,omitempty"`
+	Metadata    *slack.SlackMetadata `json:"metadata,omitempty"`
+	Permalink   string               `json:"permalink,omitempty"`
+	Replies     []agentMessage       `json:"replies,omitempty"`
 }
 
 type agentReaction struct {
@@ -240,6 +243,9 @@ func (s *agentSession) agentMessageFrom(channelID string, m slack.Message) agent
 	}
 	for _, f := range m.Files {
 		out.Files = append(out.Files, agentFile{ID: f.ID, Name: f.Name, Title: f.Title, Mimetype: f.Mimetype, URL: f.URLPrivate, Permalink: f.Permalink})
+	}
+	if md := m.Metadata; md.EventType != "" || md.EventPayload != nil {
+		out.Metadata = &md
 	}
 	return out
 }

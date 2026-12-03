@@ -9,10 +9,12 @@ import (
 )
 
 // writeOut decodes a write result; blocks stay raw, as slack.Block is
-// an interface encoding/json cannot fill.
+// an interface encoding/json cannot fill, and so does metadata, so its
+// exact text (or absence) can be checked.
 type writeOut struct {
 	agentWriteResult
-	Blocks []json.RawMessage `json:"blocks"`
+	Blocks   []json.RawMessage `json:"blocks"`
+	Metadata json.RawMessage   `json:"metadata"`
 }
 
 // writeRoutes is a fake Slack for the write commands: bob is findable,
@@ -235,6 +237,150 @@ func TestAgentReply_PostsLinkifiedText(t *testing.T) {
 	}
 	if !strings.Contains(p.Get("blocks"), `"url":"https://github.com/gammons/slk/issues/2"`) {
 		t.Errorf("blocks = %s; want a link element", p.Get("blocks"))
+	}
+}
+
+// agentTestMetadata is a --metadata value. Its numbers must reach Slack
+// as written, digits and all.
+const agentTestMetadata = `{"event_type": "saturn_ask", "event_payload": {"v": 1, "id": "R-1", "big": 12345678901234567890, "f": 1.50, "nested": {"ok": true}}}`
+
+// agentTestMetadataWire is agentTestMetadata as chat.postMessage and
+// chat.update send it, and as the write result prints it (compacted).
+const agentTestMetadataWire = `{"event_type":"saturn_ask","event_payload":{"big":12345678901234567890,"f":1.50,"id":"R-1","nested":{"ok":true},"v":1}}`
+
+// metadataOfSize is a valid --metadata value exactly n bytes long.
+func metadataOfSize(n int) string {
+	const prefix, suffix = `{"event_type":"ok","event_payload":{"pad":"`, `"}}`
+	return prefix + strings.Repeat("x", n-len(prefix)-len(suffix)) + suffix
+}
+
+func TestAgentSend_MetadataGoesOnThePost(t *testing.T) {
+	f := newAgentFake(t, writeRoutes(map[string]func(agentReq) string{
+		"/api/chat.postMessage": fixed(`{"ok":true,"channel":"D2","ts":"1795700000.000100"}`),
+	}))
+	var res, plain writeOut
+	runJSON(t, f.session(t), "ask\n", &res, "send", "@me", "-", "--metadata", agentTestMetadata)
+	runJSON(t, f.session(t), "", &plain, "send", "@me", "no metadata")
+	posts := f.requests("/api/chat.postMessage")
+	if len(posts) != 2 {
+		t.Fatalf("posts = %d", len(posts))
+	}
+	if got := posts[0].form.Get("metadata"); got != agentTestMetadataWire {
+		t.Errorf("metadata = %s\nwant       %s", got, agentTestMetadataWire)
+	}
+	if got := compactJSON(t, res.Metadata); got != agentTestMetadataWire || res.TS != "1795700000.000100" {
+		t.Errorf("result metadata = %s, ts %q", got, res.TS)
+	}
+	if _, ok := posts[1].form["metadata"]; ok || plain.Metadata != nil {
+		t.Errorf("a send without --metadata sent or printed metadata: form %v, result %s", posts[1].form, plain.Metadata)
+	}
+}
+
+func TestAgentSend_DryRunPrintsMetadataAndSendsNothing(t *testing.T) {
+	f := newAgentFake(t, writeRoutes(nil))
+	var res writeOut
+	runJSON(t, f.session(t), "", &res, "send", "#general", "ask", "--metadata", agentTestMetadata, "--dry-run")
+	if len(f.requests("/api/chat.postMessage")) != 0 {
+		t.Fatal("dry run posted a message")
+	}
+	if got := compactJSON(t, res.Metadata); !res.DryRun || got != agentTestMetadataWire {
+		t.Errorf("dry run %v, metadata %s", res.DryRun, got)
+	}
+}
+
+func TestAgentReply_MetadataGoesOnTheThreadPost(t *testing.T) {
+	f := newAgentFake(t, writeRoutes(map[string]func(agentReq) string{
+		"/api/chat.postMessage": fixed(`{"ok":true,"channel":"C1","ts":"1700000400.000000"}`),
+	}))
+	var res writeOut
+	runJSON(t, f.session(t), "", &res, "reply", "https://acme.slack.com/archives/C1/p1700000300000000", "--metadata", agentTestMetadata, "on it")
+	p := f.requests("/api/chat.postMessage")[0].form
+	if p.Get("thread_ts") != "1700000300.000000" || p.Get("metadata") != agentTestMetadataWire {
+		t.Errorf("form = %v; want the thread and the metadata", p)
+	}
+	if got := compactJSON(t, res.Metadata); got != agentTestMetadataWire {
+		t.Errorf("result metadata = %s", got)
+	}
+}
+
+// edit sends metadata only when given: chat.update without the field
+// keeps the message's metadata, with it replaces it.
+func TestAgentEdit_MetadataIsSentOnlyWhenGiven(t *testing.T) {
+	f := newAgentFake(t, writeRoutes(map[string]func(agentReq) string{
+		"/api/conversations.replies": fixed(`{"ok":true,"messages":[{"ts":"1700000300.000000","user":"U1","text":"old"}]}`),
+		"/api/chat.update":           fixed(`{"ok":true,"channel":"D2","ts":"1700000300.000000","text":"x"}`),
+	}))
+	link := "https://acme.slack.com/archives/D2/p1700000300000000"
+	var res, plain writeOut
+	runJSON(t, f.session(t), "", &res, "edit", link, "answered", "--metadata", agentTestMetadata)
+	runJSON(t, f.session(t), "", &plain, "edit", link, "answered again")
+	up := f.requests("/api/chat.update")
+	if len(up) != 2 {
+		t.Fatalf("chat.update calls = %d", len(up))
+	}
+	if got := up[0].form.Get("metadata"); got != agentTestMetadataWire {
+		t.Errorf("metadata = %s", got)
+	}
+	if got := compactJSON(t, res.Metadata); got != agentTestMetadataWire || res.Method != "chat.update" {
+		t.Errorf("result = %+v, metadata %s", res.agentWriteResult, got)
+	}
+	if _, ok := up[1].form["metadata"]; ok {
+		t.Errorf("edit without --metadata sent %q; it must leave the message's metadata alone", up[1].form.Get("metadata"))
+	}
+}
+
+func TestAgentWrite_MetadataAtTheLimitsIsAccepted(t *testing.T) {
+	f := newAgentFake(t, writeRoutes(nil))
+	for _, value := range []string{
+		metadataOfSize(agentMetadataMaxBytes),
+		`{"event_type":"a` + strings.Repeat("z0_", 21) + `","event_payload":{}}`, // a 64-character event_type
+	} {
+		var res writeOut
+		runJSON(t, f.session(t), "", &res, "send", "#general", "hi", "--metadata", value, "--dry-run")
+		if got := compactJSON(t, res.Metadata); got != value {
+			t.Errorf("metadata = %.80s…, want the value given", got)
+		}
+	}
+}
+
+// A bad --metadata is a usage error found before anything connects (the
+// nil session fails the test if a command opens one), so nothing is sent.
+func TestAgentWrite_BadMetadataIsAUsageError(t *testing.T) {
+	for _, bad := range []string{
+		``,
+		`not json`,
+		`{"event_type":"ok","event_payload":{}} trailing`,
+		`[]`,
+		`"saturn_ask"`,
+		`null`,
+		`{"event_payload":{}}`,
+		`{"event_type":"ok"}`,
+		`{"event_type":5,"event_payload":{}}`,
+		`{"event_type":"Saturn_ask","event_payload":{}}`,
+		`{"event_type":"saturn-ask","event_payload":{}}`,
+		`{"event_type":"1st","event_payload":{}}`,
+		`{"event_type":"_ask","event_payload":{}}`,
+		`{"event_type":"a` + strings.Repeat("b", 64) + `","event_payload":{}}`,
+		`{"event_type":"ok","event_payload":[]}`,
+		`{"event_type":"ok","event_payload":"R-1"}`,
+		`{"event_type":"ok","event_payload":null}`,
+		`{"event_type":"ok","event_payload":{},"text":"hi"}`,
+		metadataOfSize(agentMetadataMaxBytes + 1),
+		// Over the limit as given, though tiny once compacted.
+		`{"event_type":"ok","event_payload":{}}` + strings.Repeat(" ", agentMetadataMaxBytes),
+		// 744 bytes as given, over 4000 once each < is escaped to \u003c.
+		`{"event_type":"ok","event_payload":{"h":"` + strings.Repeat("<", 700) + `"}}`,
+	} {
+		for _, args := range [][]string{
+			{"send", "C1", "hi", "--metadata", bad},
+			{"reply", "https://acme.slack.com/archives/C1/p1700000300000000", "hi", "--metadata", bad},
+			{"edit", "https://acme.slack.com/archives/C1/p1700000300000000", "hi", "--metadata", bad},
+		} {
+			_, stderr, code := runAgentForTest(t, nil, "", args...)
+			if e := decodeAgentError(t, stderr); code != 2 || e.Kind != "usage" || !strings.Contains(e.Message, "--metadata") {
+				t.Errorf("%s --metadata %.60q: exit %d, %+v", args[0], bad, code, e)
+			}
+		}
 	}
 }
 

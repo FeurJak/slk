@@ -78,6 +78,8 @@ func RetryRateLimited(ctx context.Context, fn func() error) error {
 // window filter the boundary themselves. Pages are streamed rather than
 // accumulated because the span can be a channel's entire history. A
 // non-nil error from visit stops the walk and is returned as-is.
+// Messages carry their metadata (include_all_metadata), which `slk
+// history` prints.
 func (c *Client) WalkHistory(ctx context.Context, channelID, oldest, latest string, visit func([]slack.Message) error) error {
 	cursor := ""
 	for {
@@ -85,12 +87,13 @@ func (c *Client) WalkHistory(ctx context.Context, channelID, oldest, latest stri
 			return err
 		}
 		resp, err := c.api.GetConversationHistory(&slack.GetConversationHistoryParameters{
-			ChannelID: channelID,
-			Oldest:    oldest,
-			Latest:    latest,
-			Inclusive: true,
-			Limit:     historyPageSize,
-			Cursor:    cursor,
+			ChannelID:          channelID,
+			Oldest:             oldest,
+			Latest:             latest,
+			Inclusive:          true,
+			Limit:              historyPageSize,
+			Cursor:             cursor,
+			IncludeAllMetadata: true,
 		})
 		if err != nil {
 			limited, waitErr := WaitOutRateLimit(ctx, err)
@@ -118,6 +121,7 @@ func (c *Client) WalkHistory(ctx context.Context, channelID, oldest, latest stri
 // when it lies outside the bounds, and whether it is repeated per page,
 // is Slack's choice and undocumented: callers must filter by timestamp
 // rather than assume the parent appears exactly once, or at all.
+// Messages carry their metadata, as in WalkHistory.
 func (c *Client) GetRepliesBetween(ctx context.Context, channelID, threadTS, oldest, latest string) ([]slack.Message, error) {
 	var all []slack.Message
 	cursor := ""
@@ -126,12 +130,13 @@ func (c *Client) GetRepliesBetween(ctx context.Context, channelID, threadTS, old
 			return nil, err
 		}
 		msgs, hasMore, nextCursor, err := c.api.GetConversationReplies(&slack.GetConversationRepliesParameters{
-			ChannelID: channelID,
-			Timestamp: threadTS,
-			Oldest:    oldest,
-			Latest:    latest,
-			Inclusive: true,
-			Cursor:    cursor,
+			ChannelID:          channelID,
+			Timestamp:          threadTS,
+			Oldest:             oldest,
+			Latest:             latest,
+			Inclusive:          true,
+			Cursor:             cursor,
+			IncludeAllMetadata: true,
 		})
 		if err != nil {
 			limited, waitErr := WaitOutRateLimit(ctx, err)

@@ -420,6 +420,22 @@ func TestSendMessage_URLLabelledWithItselfShowsTheTitle(t *testing.T) {
 	}
 }
 
+// Metadata rides on the chip post's own form, as on a plain post.
+func TestSendReplyWithMetadata_ChipPostCarriesTheMetadata(t *testing.T) {
+	c, s := newChipServer(t, pendingReply, true)
+	if _, _, err := c.SendReplyWithMetadata(context.Background(), "C1", "1700000000.000100", chipURL, false, testMetadata()); err != nil {
+		t.Fatal(err)
+	}
+	reqs := s.recorded()
+	post := reqs[len(reqs)-1].form
+	if !strings.Contains(post.Get("blocks"), `"type":"attachment_mention"`) || post.Get("thread_ts") != "1700000000.000100" {
+		t.Fatalf("not a chip reply: %v", post)
+	}
+	if got := post.Get("metadata"); got != testMetadataJSON {
+		t.Errorf("metadata = %q, want %s", got, testMetadataJSON)
+	}
+}
+
 func TestSendReply_SendsAChipInTheThread(t *testing.T) {
 	c, s := newChipServer(t, pendingReply, true)
 	if _, _, err := c.SendReply(context.Background(), "C1", "1700000000.000100", chipURL, true); err != nil {

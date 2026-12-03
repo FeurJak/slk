@@ -9,8 +9,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/gammons/slk/internal/bubbles/channelpicker"
@@ -127,20 +133,21 @@ func (s *agentSession) loadUserGroups(ctx context.Context) map[string]string {
 // agentWriteResult is what every write command prints. A dry run has
 // DryRun set, no TS for a new message, and the blocks it would send.
 type agentWriteResult struct {
-	OK                 bool           `json:"ok"`
-	DryRun             bool           `json:"dry_run,omitempty"`
-	Action             string         `json:"action"`
-	Method             string         `json:"method"`
-	ChannelID          string         `json:"channel_id"`
-	TS                 string         `json:"ts,omitempty"`
-	ThreadTS           string         `json:"thread_ts,omitempty"`
-	Broadcast          bool           `json:"broadcast,omitempty"`
-	Text               string         `json:"text,omitempty"`
-	Blocks             []slack.Block  `json:"blocks,omitempty"`
-	Emoji              string         `json:"emoji,omitempty"`
-	Permalink          string         `json:"permalink,omitempty"`
-	UnresolvedMentions []string       `json:"unresolved_mentions,omitempty"`
-	Links              []reflink.Link `json:"links,omitempty"`
+	OK                 bool                 `json:"ok"`
+	DryRun             bool                 `json:"dry_run,omitempty"`
+	Action             string               `json:"action"`
+	Method             string               `json:"method"`
+	ChannelID          string               `json:"channel_id"`
+	TS                 string               `json:"ts,omitempty"`
+	ThreadTS           string               `json:"thread_ts,omitempty"`
+	Broadcast          bool                 `json:"broadcast,omitempty"`
+	Text               string               `json:"text,omitempty"`
+	Blocks             []slack.Block        `json:"blocks,omitempty"`
+	Metadata           *slack.SlackMetadata `json:"metadata,omitempty"`
+	Emoji              string               `json:"emoji,omitempty"`
+	Permalink          string               `json:"permalink,omitempty"`
+	UnresolvedMentions []string             `json:"unresolved_mentions,omitempty"`
+	Links              []reflink.Link       `json:"links,omitempty"`
 }
 
 // composedText is message text ready for slackclient.ConvertMessage.
@@ -168,9 +175,88 @@ func (s *agentSession) composeText(ctx context.Context, text string, linkify boo
 	return out, nil
 }
 
+// agentMetadataMaxBytes caps a --metadata value.
+const agentMetadataMaxBytes = 4000
+
+// agentEventTypeRe is the event_type --metadata accepts.
+var agentEventTypeRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// agentMetadataShape ends the --metadata usage; `JSON` names the value.
+const agentMetadataShape = "a `JSON` object {\"event_type\": \"...\", \"event_payload\": {...}}"
+
+// readAgentMetadata reads the parsed --metadata of fs: nil when it was
+// not given. Given but empty is an error, not "no metadata": an agent
+// whose variable came out empty must not post without the metadata it
+// meant to.
+func readAgentMetadata(fs *flag.FlagSet) (*slack.SlackMetadata, error) {
+	var meta *slack.SlackMetadata
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "metadata" {
+			meta, err = parseAgentMetadata(f.Value.String())
+		}
+	})
+	return meta, err
+}
+
+// parseAgentMetadata reads a --metadata value: a JSON object with an
+// event_type and an event_payload object, and nothing else. Payload
+// numbers keep the digits they were written with.
+func parseAgentMetadata(raw string) (*slack.SlackMetadata, error) {
+	if len(raw) > agentMetadataMaxBytes {
+		return nil, agentUsageError("--metadata is %d bytes; the limit is %d", len(raw), agentMetadataMaxBytes)
+	}
+	var fields map[string]json.RawMessage
+	err := json.Unmarshal([]byte(raw), &fields)
+	var syntaxErr *json.SyntaxError
+	switch {
+	case errors.As(err, &syntaxErr):
+		return nil, agentUsageError("--metadata is not valid JSON: %v", err)
+	case err != nil || fields == nil:
+		return nil, agentUsageError(`--metadata must be a JSON object {"event_type": "...", "event_payload": {...}}`)
+	}
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		if k != "event_type" && k != "event_payload" {
+			return nil, agentUsageError("--metadata has the key %q; it takes only event_type and event_payload", k)
+		}
+	}
+	rawType, ok := fields["event_type"]
+	if !ok {
+		return nil, agentUsageError("--metadata has no event_type")
+	}
+	var eventType string
+	if json.Unmarshal(rawType, &eventType) != nil {
+		return nil, agentUsageError("--metadata event_type must be a string")
+	}
+	if !agentEventTypeRe.MatchString(eventType) {
+		return nil, agentUsageError("--metadata event_type %q is not valid: use a lowercase letter, then at most 63 lowercase letters, digits or _ (like task_created)", eventType)
+	}
+	rawPayload, ok := fields["event_payload"]
+	if !ok {
+		return nil, agentUsageError("--metadata has no event_payload")
+	}
+	var payload map[string]any
+	dec := json.NewDecoder(bytes.NewReader(rawPayload))
+	dec.UseNumber()
+	if dec.Decode(&payload) != nil || payload == nil {
+		return nil, agentUsageError("--metadata event_payload must be a JSON object")
+	}
+	meta := &slack.SlackMetadata{EventType: eventType, EventPayload: payload}
+	// What goes to Slack is meta re-encoded, which escapes <, > and &.
+	sent, err := json.Marshal(meta)
+	if err != nil {
+		return nil, err
+	}
+	if len(sent) > agentMetadataMaxBytes {
+		return nil, agentUsageError("--metadata is %d bytes as sent to Slack; the limit is %d", len(sent), agentMetadataMaxBytes)
+	}
+	return meta, nil
+}
+
 // postAgentMessage sends text to channelID (in threadTS's thread when
-// set) and reports it; dryRun stops before chat.postMessage.
-func (s *agentSession) postAgentMessage(ctx context.Context, action, channelID, threadTS, text string, broadcast, linkify, dryRun bool) (agentWriteResult, error) {
+// set), with meta as its metadata when not nil, and reports it; dryRun
+// stops before chat.postMessage.
+func (s *agentSession) postAgentMessage(ctx context.Context, action, channelID, threadTS, text string, meta *slack.SlackMetadata, broadcast, linkify, dryRun bool) (agentWriteResult, error) {
 	ct, err := s.composeText(ctx, text, linkify)
 	if err != nil {
 		return agentWriteResult{}, err
@@ -182,7 +268,7 @@ func (s *agentSession) postAgentMessage(ctx context.Context, action, channelID, 
 	}
 	res := agentWriteResult{
 		OK: true, Action: action, Method: "chat.postMessage", ChannelID: channelID,
-		ThreadTS: threadTS, Broadcast: broadcast, Text: mr, UnresolvedMentions: ct.unresolved, Links: ct.links,
+		ThreadTS: threadTS, Broadcast: broadcast, Text: mr, Metadata: meta, UnresolvedMentions: ct.unresolved, Links: ct.links,
 	}
 	if dryRun {
 		res.DryRun = true
@@ -194,9 +280,9 @@ func (s *agentSession) postAgentMessage(ctx context.Context, action, channelID, 
 	err = slackclient.RetryRateLimited(ctx, func() error {
 		var err error
 		if threadTS != "" {
-			res.TS, res.Text, err = s.client.SendReply(ctx, channelID, threadTS, wire, broadcast)
+			res.TS, res.Text, err = s.client.SendReplyWithMetadata(ctx, channelID, threadTS, wire, broadcast, meta)
 		} else {
-			res.TS, res.Text, err = s.client.SendMessage(ctx, channelID, wire)
+			res.TS, res.Text, err = s.client.SendMessageWithMetadata(ctx, channelID, wire, meta)
 		}
 		return err
 	})
@@ -211,6 +297,7 @@ func runAgentSend(env *agentEnv, args []string) (any, error) {
 	fs, workspace := newAgentFlags(env, "send")
 	thread := fs.String("thread", "", "post as a reply in the thread whose parent has this ts")
 	broadcast := fs.Bool("broadcast", false, "with --thread, also post the reply to the channel")
+	fs.String("metadata", "", "attach message metadata, "+agentMetadataShape)
 	noLinkify := fs.Bool("no-linkify", false, "leave repo#N and TEAM-N references as plain text")
 	dryRun := fs.Bool("dry-run", false, "print what would be sent and send nothing")
 	pos, err := parseInterspersed(fs, args)
@@ -226,6 +313,10 @@ func runAgentSend(env *agentEnv, args []string) (any, error) {
 	if *broadcast && *thread == "" {
 		return nil, agentUsageError("--broadcast needs --thread")
 	}
+	meta, err := readAgentMetadata(fs)
+	if err != nil {
+		return nil, err
+	}
 	text, err := readAgentText(env, pos[1])
 	if err != nil {
 		return nil, err
@@ -238,7 +329,7 @@ func runAgentSend(env *agentEnv, args []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.postAgentMessage(env.ctx, "send", ch.ID, *thread, text, *broadcast, !*noLinkify, *dryRun)
+	return s.postAgentMessage(env.ctx, "send", ch.ID, *thread, text, meta, *broadcast, !*noLinkify, *dryRun)
 }
 
 // openForPermalink parses a permalink argument and connects to its
@@ -261,6 +352,7 @@ func openForPermalink(env *agentEnv, workspace, arg string) (*agentSession, stri
 func runAgentReply(env *agentEnv, args []string) (any, error) {
 	fs, workspace := newAgentFlags(env, "reply")
 	broadcast := fs.Bool("broadcast", false, "also post the reply to the channel")
+	fs.String("metadata", "", "attach message metadata, "+agentMetadataShape)
 	noLinkify := fs.Bool("no-linkify", false, "leave repo#N and TEAM-N references as plain text")
 	dryRun := fs.Bool("dry-run", false, "print what would be sent and send nothing")
 	pos, err := parseInterspersed(fs, args)
@@ -269,6 +361,10 @@ func runAgentReply(env *agentEnv, args []string) (any, error) {
 	}
 	if len(pos) != 2 {
 		return nil, agentUsageError("reply takes a permalink and the text (or - to read it from stdin); quote the text")
+	}
+	meta, err := readAgentMetadata(fs)
+	if err != nil {
+		return nil, err
 	}
 	text, err := readAgentText(env, pos[1])
 	if err != nil {
@@ -283,7 +379,7 @@ func runAgentReply(env *agentEnv, args []string) (any, error) {
 	if root == "" {
 		root = ts
 	}
-	return s.postAgentMessage(env.ctx, "reply", channelID, root, text, *broadcast, !*noLinkify, *dryRun)
+	return s.postAgentMessage(env.ctx, "reply", channelID, root, text, meta, *broadcast, !*noLinkify, *dryRun)
 }
 
 func runAgentReact(env *agentEnv, args []string) (any, error) {
@@ -332,6 +428,7 @@ func runAgentReact(env *agentEnv, args []string) (any, error) {
 
 func runAgentEdit(env *agentEnv, args []string) (any, error) {
 	fs, workspace := newAgentFlags(env, "edit")
+	fs.String("metadata", "", "replace the message's metadata with "+agentMetadataShape+" (without it the metadata is kept)")
 	noLinkify := fs.Bool("no-linkify", false, "leave repo#N and TEAM-N references as plain text")
 	dryRun := fs.Bool("dry-run", false, "print what would be sent and change nothing")
 	pos, err := parseInterspersed(fs, args)
@@ -340,6 +437,10 @@ func runAgentEdit(env *agentEnv, args []string) (any, error) {
 	}
 	if len(pos) != 2 {
 		return nil, agentUsageError("edit takes a permalink and the new text (or - to read it from stdin); quote the text")
+	}
+	meta, err := readAgentMetadata(fs)
+	if err != nil {
+		return nil, err
 	}
 	text, err := readAgentText(env, pos[1])
 	if err != nil {
@@ -362,7 +463,7 @@ func runAgentEdit(env *agentEnv, args []string) (any, error) {
 		return nil, err
 	}
 	res := agentWriteResult{OK: true, Action: "edit", Method: "chat.update", ChannelID: channelID, TS: ts, ThreadTS: threadTS,
-		Text: mr, Permalink: s.permalink(channelID, ts, threadTS), UnresolvedMentions: ct.unresolved, Links: ct.links}
+		Text: mr, Metadata: meta, Permalink: s.permalink(channelID, ts, threadTS), UnresolvedMentions: ct.unresolved, Links: ct.links}
 	if *dryRun {
 		res.DryRun = true
 		res.Blocks = []slack.Block{block}
@@ -370,7 +471,7 @@ func runAgentEdit(env *agentEnv, args []string) (any, error) {
 	}
 	err = slackclient.RetryRateLimited(env.ctx, func() error {
 		var err error
-		res.Text, err = s.client.EditMessage(env.ctx, channelID, ts, wire)
+		res.Text, err = s.client.EditMessageWithMetadata(env.ctx, channelID, ts, wire, meta)
 		return err
 	})
 	if err != nil {

@@ -1157,7 +1157,13 @@ func (c *Client) ListCustomEmoji(ctx context.Context) (map[string]string, error)
 // clients will render). Links an app publishes a Work Object for go out
 // as chips; see link_chips.go.
 func (c *Client) SendMessage(ctx context.Context, channelID, text string) (string, string, error) {
-	ts, mr, err := c.postMessage(ctx, channelID, "", text, false, nil)
+	return c.SendMessageWithMetadata(ctx, channelID, text, nil)
+}
+
+// SendMessageWithMetadata is SendMessage with meta attached as the
+// message's metadata (chat.postMessage metadata); nil attaches none.
+func (c *Client) SendMessageWithMetadata(ctx context.Context, channelID, text string, meta *slack.SlackMetadata) (string, string, error) {
+	ts, mr, err := c.postMessage(ctx, channelID, "", text, false, nil, meta)
 	if err != nil {
 		return "", "", fmt.Errorf("sending message: %w", err)
 	}
@@ -1169,12 +1175,24 @@ func (c *Client) SendMessage(ctx context.Context, channelID, text string) (strin
 // ref, when not nil, names the draft the message is sent from; slack-go
 // has no option for the draft fields, so a draft's post skips slack-go
 // and goes out as the hand-rolled form the chips path already sends.
-func (c *Client) postMessage(ctx context.Context, channelID, threadTS, text string, broadcast bool, ref *DraftRef) (string, string, error) {
+// meta, when not nil, goes out as the metadata field on every path.
+func (c *Client) postMessage(ctx context.Context, channelID, threadTS, text string, broadcast bool, ref *DraftRef, meta *slack.SlackMetadata) (string, string, error) {
 	mr, block, err := ConvertMessage(text)
 	if err != nil {
 		return "", "", err
 	}
 	extra := ref.fields()
+	if meta != nil {
+		// The JSON slack.MsgOptionMetadata sends on the slack-go path.
+		raw, err := json.Marshal(meta)
+		if err != nil {
+			return "", "", fmt.Errorf("encoding metadata: %w", err)
+		}
+		if extra == nil {
+			extra = url.Values{}
+		}
+		extra.Set("metadata", string(raw))
+	}
 	if ts, sentMr, sent, err := c.sendWithChips(ctx, channelID, threadTS, text, broadcast, block, extra); sent {
 		return ts, sentMr, err
 	}
@@ -1196,6 +1214,9 @@ func (c *Client) postMessage(ctx context.Context, channelID, threadTS, text stri
 	opts = append(opts, slack.MsgOptionBlocks(block))
 	if broadcast {
 		opts = append(opts, slack.MsgOptionBroadcast())
+	}
+	if meta != nil {
+		opts = append(opts, slack.MsgOptionMetadata(*meta))
 	}
 	_, ts, err := c.api.PostMessage(channelID, opts...)
 	if err != nil {
@@ -1429,7 +1450,13 @@ func sumActivityV2(m map[string]int) int {
 // thread_broadcast subtype. Returns the timestamp and the converted
 // mrkdwn text actually sent.
 func (c *Client) SendReply(ctx context.Context, channelID, threadTS, text string, broadcast bool) (string, string, error) {
-	ts, mr, err := c.postMessage(ctx, channelID, threadTS, text, broadcast, nil)
+	return c.SendReplyWithMetadata(ctx, channelID, threadTS, text, broadcast, nil)
+}
+
+// SendReplyWithMetadata is SendReply with meta attached as the reply's
+// metadata (chat.postMessage metadata); nil attaches none.
+func (c *Client) SendReplyWithMetadata(ctx context.Context, channelID, threadTS, text string, broadcast bool, meta *slack.SlackMetadata) (string, string, error) {
+	ts, mr, err := c.postMessage(ctx, channelID, threadTS, text, broadcast, nil, meta)
 	if err != nil {
 		return "", "", fmt.Errorf("sending reply: %w", err)
 	}
@@ -1466,12 +1493,22 @@ func (c *Client) GetReplies(ctx context.Context, channelID, threadTS string) ([]
 // optimistic display, but the message-changed WS echo is the
 // authoritative source of truth for the displayed body).
 func (c *Client) EditMessage(ctx context.Context, channelID, ts, text string) (string, error) {
+	return c.EditMessageWithMetadata(ctx, channelID, ts, text, nil)
+}
+
+// EditMessageWithMetadata is EditMessage that also replaces the
+// message's metadata with meta (chat.update metadata). With nil no
+// metadata field is sent, and Slack keeps whatever the message had.
+func (c *Client) EditMessageWithMetadata(ctx context.Context, channelID, ts, text string, meta *slack.SlackMetadata) (string, error) {
 	mr, block, err := ConvertMessage(text)
 	if err != nil {
 		return "", err
 	}
 	opts := []slack.MsgOption{slack.MsgOptionText(mr, false)}
 	opts = append(opts, slack.MsgOptionBlocks(block))
+	if meta != nil {
+		opts = append(opts, slack.MsgOptionMetadata(*meta))
+	}
 	_, _, _, err = c.api.UpdateMessage(channelID, ts, opts...)
 	if err != nil {
 		return "", fmt.Errorf("editing message: %w", err)

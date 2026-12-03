@@ -85,6 +85,8 @@ Every command that prints messages prints them in this shape:
 - `thread_ts` is set on thread parents (equal to `ts`) and on replies.
 - `reactions`, `files`, `edited`, `subtype` and `bot_id` appear when they
   apply.
+- `metadata` appears in `history` and `thread` output on messages that have
+  it. See [Message metadata](#message-metadata).
 
 ## Reading
 
@@ -255,7 +257,8 @@ EOF
 ### `slk send <channel> <text|->`
 
 Use `--thread <ts>` to reply in a thread. Add `--broadcast` (it needs
-`--thread`) to also post the reply to the channel. The command prints:
+`--thread`) to also post the reply to the channel. Use `--metadata <json>` to
+attach [message metadata](#message-metadata). The command prints:
 
 ```json
 {"ok": true, "action": "send", "method": "chat.postMessage",
@@ -267,7 +270,7 @@ Use `--thread <ts>` to reply in a thread. Add `--broadcast` (it needs
 ### `slk reply <permalink> <text|->`
 
 Replies in the thread of the linked message. A reply's link targets that
-reply's thread. Takes `--broadcast`.
+reply's thread. Takes `--broadcast` and `--metadata`.
 
 ### `slk react <permalink> <emoji>`
 
@@ -280,6 +283,47 @@ These work only on your own messages. slk reads the message first and
 refuses (`kind: "refused"`) if someone else wrote it, even when your account
 could delete it as an admin. With `--dry-run`, `delete` runs that check and
 deletes nothing.
+
+`edit --metadata <json>` replaces the message's metadata. Without
+`--metadata`, `edit` does not change the metadata.
+
+## Message metadata
+
+[Message metadata](https://docs.slack.dev/messaging/message-metadata) is
+structured data on a message for apps and agents to read. Slack does not
+show it to people.
+
+`send`, `reply` and `edit` take `--metadata <json>`:
+
+```
+slk send '#deploys' 'Shipped v1.4' \
+  --metadata '{"event_type": "deploy_done", "event_payload": {"version": "1.4"}}'
+```
+
+- The value is a JSON object with two keys only: `event_type` and
+  `event_payload`.
+- `event_type` is a lowercase letter, then at most 63 lowercase letters,
+  digits or `_`. For example: `task_created`.
+- `event_payload` is a JSON object.
+- The value is at most 4000 bytes as you give it, and at most 4000 bytes as
+  slk sends it. slk sends `<`, `>` and `&` as 6-byte escapes such as `\u003c`.
+
+If the value breaks a rule, the command fails with a usage error (exit 2) and
+sends nothing. The write result and `--dry-run` show the metadata under
+`metadata`.
+
+`history` and `thread` print the metadata of each message that has it as
+`"metadata": {"event_type": "…", "event_payload": {…}}`. This includes the
+replies that `history --replies` prints. A message without metadata has no
+`metadata` key. `search` and `mentions` do not print metadata. Slack's
+search does not return it.
+
+**Slack can drop the metadata that slk sends.** Slack accepts message
+metadata only from app tokens (Slack's error for this is
+`metadata_must_be_sent_from_app`). slk sends as you, with your own session.
+In a live test, Slack posted the message, returned no error, and kept no
+metadata. Before you rely on the metadata, read the message back with
+`slk thread`.
 
 ## Recipes
 
@@ -311,5 +355,7 @@ slk send '#general' "$text" --dry-run | jq '.text, .unresolved_mentions'
   chips (for example a Linear issue's title) are not built.
 - `mentions` sees what the Activity feed holds. A mention your notification
   settings keep out of Activity is not there.
+- Slack can drop `--metadata` without an error, because it accepts metadata
+  only from app tokens. See [Message metadata](#message-metadata).
 - Names come from Slack's user cache API in batches. If that fails, slk asks
   for at most 50 users one by one and leaves the rest as IDs.

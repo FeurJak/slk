@@ -3,6 +3,7 @@ package slackclient
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1870,6 +1871,48 @@ func TestEditMessage_BuildsRichTextBlock(t *testing.T) {
 	}
 	if form.Get("blocks") == "" {
 		t.Error("blocks form value empty; expected rich_text block")
+	}
+}
+
+// testMetadata is message metadata as `slk send --metadata` builds it
+// (payload numbers as json.Number), and testMetadataJSON its wire form.
+func testMetadata() *slack.SlackMetadata {
+	return &slack.SlackMetadata{EventType: "saturn_ask", EventPayload: map[string]any{"v": json.Number("1"), "id": "R-1"}}
+}
+
+const testMetadataJSON = `{"event_type":"saturn_ask","event_payload":{"id":"R-1","v":1}}`
+
+func TestSendWithMetadata_PlainPathSendsTheMetadataField(t *testing.T) {
+	sends := map[string]func(c *Client, meta *slack.SlackMetadata) error{
+		"message": func(c *Client, meta *slack.SlackMetadata) error {
+			_, _, err := c.SendMessageWithMetadata(context.Background(), "C1", "hello", meta)
+			return err
+		},
+		"reply": func(c *Client, meta *slack.SlackMetadata) error {
+			_, _, err := c.SendReplyWithMetadata(context.Background(), "C1", "1700000000.000100", "hello", false, meta)
+			return err
+		},
+		"edit": func(c *Client, meta *slack.SlackMetadata) error {
+			_, err := c.EditMessageWithMetadata(context.Background(), "C1", "1700000000.000100", "hello", meta)
+			return err
+		},
+	}
+	for name, send := range sends {
+		api, getForm, closeFn := newTestSlackAPI(t, `{"ok":true,"ts":"1700000000.000100","channel":"C1"}`)
+		c := &Client{api: api}
+		if err := send(c, testMetadata()); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got := getForm().Get("metadata"); got != testMetadataJSON {
+			t.Errorf("%s: metadata = %q, want %s", name, got, testMetadataJSON)
+		}
+		if err := send(c, nil); err != nil {
+			t.Fatalf("%s without metadata: %v", name, err)
+		}
+		if _, ok := getForm()["metadata"]; ok {
+			t.Errorf("%s: nil metadata still sent a metadata field", name)
+		}
+		closeFn()
 	}
 }
 

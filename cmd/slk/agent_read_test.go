@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -339,6 +340,109 @@ func TestAgentThread_FromAReplyPermalink(t *testing.T) {
 	}
 	if res.Parent == nil || res.Parent.Text != "parent" || len(res.Replies) != 2 || res.Replies[0].TS != "1700000301.000000" {
 		t.Errorf("thread = %+v", res)
+	}
+}
+
+// compactJSON is raw without insignificant whitespace; "" when raw is
+// absent.
+func compactJSON(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	if raw == nil {
+		return ""
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		t.Fatalf("compacting %s: %v", raw, err)
+	}
+	return buf.String()
+}
+
+// metadataOut decodes printed messages with their metadata kept raw, so
+// a missing key reads as nil (and a null as "null").
+type metadataOut struct {
+	TS       string          `json:"ts"`
+	Metadata json.RawMessage `json:"metadata"`
+	Replies  []metadataOut   `json:"replies"`
+}
+
+const (
+	askMetadata    = `{"event_type":"saturn_ask","event_payload":{"id":"R-1","v":1}}`
+	answerMetadata = `{"event_type":"saturn_answer","event_payload":{"id":"R-1","ok":true}}`
+)
+
+func TestAgentHistory_PrintsMetadataWhereSlackHasIt(t *testing.T) {
+	f := newAgentFake(t, map[string]func(agentReq) string{
+		"/api/users.conversations": fixed(agentConversations),
+		"/cache/T1/users/info":     agentUsersRoute(),
+		"/api/conversations.history": fixed(`{"ok":true,"has_more":false,"messages":[
+			{"ts":"300.000000","user":"U1","text":"ask","thread_ts":"300.000000","reply_count":1,"metadata":` + askMetadata + `},
+			{"ts":"200.000000","user":"U2","text":"plain"}]}`),
+		"/api/conversations.replies": fixed(`{"ok":true,"has_more":false,"messages":[
+			{"ts":"300.000000","user":"U1","text":"ask","thread_ts":"300.000000","metadata":` + askMetadata + `},
+			{"ts":"301.000000","user":"U2","text":"answer","thread_ts":"300.000000","metadata":` + answerMetadata + `},
+			{"ts":"302.000000","user":"U2","text":"thanks","thread_ts":"300.000000"}]}`),
+	})
+	stdout, stderr, code := runAgentForTest(t, f.session(t), "", "history", "#general", "--replies")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	var res struct {
+		Messages []metadataOut `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/conversations.history", "/api/conversations.replies"} {
+		if got := f.requests(path)[0].form.Get("include_all_metadata"); got != "1" {
+			t.Errorf("%s include_all_metadata = %q, want 1", path, got)
+		}
+	}
+	if len(res.Messages) != 2 || len(res.Messages[1].Replies) != 2 {
+		t.Fatalf("messages = %+v", res.Messages)
+	}
+	plain, ask := res.Messages[0], res.Messages[1]
+	if plain.Metadata != nil {
+		t.Errorf("message without metadata printed %s; want no metadata key", plain.Metadata)
+	}
+	if got := compactJSON(t, ask.Metadata); got != askMetadata {
+		t.Errorf("parent metadata = %s, want %s", got, askMetadata)
+	}
+	if got := compactJSON(t, ask.Replies[0].Metadata); got != answerMetadata {
+		t.Errorf("reply metadata = %s, want %s", got, answerMetadata)
+	}
+	if ask.Replies[1].Metadata != nil {
+		t.Errorf("reply without metadata printed %s", ask.Replies[1].Metadata)
+	}
+}
+
+func TestAgentThread_PrintsMetadataWhereSlackHasIt(t *testing.T) {
+	f := newAgentFake(t, map[string]func(agentReq) string{
+		"/api/users.conversations": fixed(agentConversations),
+		"/cache/T1/users/info":     agentUsersRoute(),
+		"/api/conversations.replies": fixed(`{"ok":true,"has_more":false,"messages":[
+			{"ts":"1700000300.000000","user":"U1","text":"ask","thread_ts":"1700000300.000000","reply_count":2,"metadata":` + askMetadata + `},
+			{"ts":"1700000301.000000","user":"U2","text":"plain","thread_ts":"1700000300.000000"},
+			{"ts":"1700000302.000000","user":"U2","text":"answer","thread_ts":"1700000300.000000","metadata":` + answerMetadata + `}]}`),
+	})
+	stdout, stderr, code := runAgentForTest(t, f.session(t), "", "thread", "C1", "1700000300.000000")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	var res struct {
+		Parent  metadataOut   `json:"parent"`
+		Replies []metadataOut `json:"replies"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.requests("/api/conversations.replies")[0].form.Get("include_all_metadata"); got != "1" {
+		t.Errorf("include_all_metadata = %q, want 1", got)
+	}
+	if got := compactJSON(t, res.Parent.Metadata); got != askMetadata {
+		t.Errorf("parent metadata = %s, want %s", got, askMetadata)
+	}
+	if len(res.Replies) != 2 || res.Replies[0].Metadata != nil || compactJSON(t, res.Replies[1].Metadata) != answerMetadata {
+		t.Errorf("replies = %+v; want the plain one bare and the answer with its metadata", res.Replies)
 	}
 }
 

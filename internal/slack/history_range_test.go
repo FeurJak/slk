@@ -70,6 +70,9 @@ func TestWalkHistory_StreamsEveryPageWithBounds(t *testing.T) {
 		if call.Limit != historyPageSize {
 			t.Errorf("call %d: Limit = %d, want %d", i, call.Limit, historyPageSize)
 		}
+		if !call.IncludeAllMetadata {
+			t.Errorf("call %d: IncludeAllMetadata = false, want true", i)
+		}
 	}
 	if calls[0].Cursor != "" || calls[1].Cursor != "cur1" {
 		t.Errorf("cursors = %q, %q; want \"\", \"cur1\"", calls[0].Cursor, calls[1].Cursor)
@@ -180,7 +183,7 @@ func TestGetRepliesBetween_PaginatesWithBounds(t *testing.T) {
 		t.Fatalf("API calls = %d, want 2", len(calls))
 	}
 	for i, call := range calls {
-		if call.ChannelID != "C1" || call.Timestamp != "100.000000" || call.Oldest != "150.000000" || call.Latest != "350.000000" || !call.Inclusive {
+		if call.ChannelID != "C1" || call.Timestamp != "100.000000" || call.Oldest != "150.000000" || call.Latest != "350.000000" || !call.Inclusive || !call.IncludeAllMetadata {
 			t.Errorf("call %d params = %+v", i, call)
 		}
 	}

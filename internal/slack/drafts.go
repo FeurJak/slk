@@ -269,7 +269,7 @@ func (r *DraftRef) fields() url.Values {
 // marking ref sent with it. Slack's refusal is slack.SlackErrorResponse,
 // e.g. draft_already_sent: nothing was posted.
 func (c *Client) SendDraft(ctx context.Context, channelID, threadTS, text string, broadcast bool, ref DraftRef) (string, string, error) {
-	ts, mr, err := c.postMessage(ctx, channelID, threadTS, text, broadcast, &ref)
+	ts, mr, err := c.postMessage(ctx, channelID, threadTS, text, broadcast, &ref, nil)
 	if err != nil {
 		return "", "", fmt.Errorf("sending message: %w", err)
 	}
