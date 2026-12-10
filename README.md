@@ -72,6 +72,14 @@ No desktop app (a server, a container, an SSH session)? `slk --add-workspace
 Copy as cURL any request to `/api/` on app.slack.com, and paste it. slk also
 offers this when it cannot read the desktop app's session.
 
+Headless box with terminal-browser?
+Sign in to app.slack.com in it, then:
+
+```bash
+terminal-browser https://app.slack.com   # sign in
+slk --add-workspace --from-browser       # reads that session; --profile DIR for another Chromium profile
+```
+
 Full walkthrough: [Setup wiki page](https://github.com/gammons/slk/wiki/Setup).
 
 ## Debugging
