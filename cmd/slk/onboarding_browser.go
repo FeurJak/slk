@@ -339,23 +339,56 @@ func addWorkspaceFromBrowser(tokenStore *slackclient.TokenStore, st onboardingSt
 	return nil
 }
 
+// addWorkspaceOpts are the arguments of an --add-workspace run.
+type addWorkspaceOpts struct {
+	// browser goes straight to the paste-a-browser-session flow.
+	browser bool
+	// fromBrowser reads the session from a browser profile on this machine.
+	fromBrowser bool
+	// profile is the profile directory --from-browser reads ("" = find
+	// terminal-browser's).
+	profile string
+}
+
+const addWorkspaceUsage = "usage: slk --add-workspace [--browser | --from-browser [--profile DIR]]"
+
 // addWorkspaceArgs reads the arguments of an --add-workspace run, in any
-// order: whether to go straight to the browser-session flow. --browser alone,
-// or anything else alongside, is an error rather than silently ignored.
-func addWorkspaceArgs(args []string) (browser bool, err error) {
-	add := false
-	for _, a := range args {
-		switch a {
-		case "--add-workspace":
+// order. A flag without --add-workspace, two flows at once, or anything
+// unknown is an error rather than silently ignored.
+func addWorkspaceArgs(args []string) (addWorkspaceOpts, error) {
+	var o addWorkspaceOpts
+	add, profileSet := false, false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--add-workspace":
 			add = true
-		case "--browser":
-			browser = true
+		case a == "--browser":
+			o.browser = true
+		case a == "--from-browser":
+			o.fromBrowser = true
+		case a == "--profile":
+			if i+1 >= len(args) || args[i+1] == "" {
+				return addWorkspaceOpts{}, fmt.Errorf("--profile needs a directory (%s)", addWorkspaceUsage)
+			}
+			i++
+			o.profile, profileSet = args[i], true
+		case strings.HasPrefix(a, "--profile="):
+			o.profile, profileSet = strings.TrimPrefix(a, "--profile="), true
+			if o.profile == "" {
+				return addWorkspaceOpts{}, fmt.Errorf("--profile needs a directory (%s)", addWorkspaceUsage)
+			}
 		default:
-			return false, fmt.Errorf("unexpected argument %q (usage: slk --add-workspace [--browser])", a)
+			return addWorkspaceOpts{}, fmt.Errorf("unexpected argument %q (%s)", a, addWorkspaceUsage)
 		}
 	}
-	if !add {
-		return false, errors.New("--browser goes with --add-workspace: slk --add-workspace --browser")
+	switch {
+	case !add:
+		return addWorkspaceOpts{}, fmt.Errorf("those flags go with --add-workspace (%s)", addWorkspaceUsage)
+	case o.browser && o.fromBrowser:
+		return addWorkspaceOpts{}, fmt.Errorf("--browser and --from-browser are two different flows; pick one (%s)", addWorkspaceUsage)
+	case profileSet && !o.fromBrowser:
+		return addWorkspaceOpts{}, fmt.Errorf("--profile goes with --from-browser (%s)", addWorkspaceUsage)
 	}
-	return browser, nil
+	return o, nil
 }

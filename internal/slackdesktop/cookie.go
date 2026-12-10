@@ -111,6 +111,12 @@ func Cookie() (string, error) {
 	if runtime.GOOS == "windows" {
 		dbPath = filepath.Join(dir, "Network", "Cookies")
 	}
+	return cookieFromDB(runtime.GOOS, dbPath, keyringPasswords)
+}
+
+// cookieFromDB reads the `d` cookie row of a Chromium Cookies DB and
+// decrypts it with the keys getPasswords yields.
+func cookieFromDB(goos, dbPath string, getPasswords passwordSource) (string, error) {
 	plain, enc, err := readCookieRow(dbPath)
 	if err != nil {
 		return "", err
@@ -118,7 +124,7 @@ func Cookie() (string, error) {
 	if plain != "" {
 		return plain, nil
 	}
-	val, err := decryptCookieValue(runtime.GOOS, enc, keyringPasswords)
+	val, err := decryptCookieValue(goos, enc, getPasswords)
 	if err != nil {
 		return "", err
 	}
