@@ -37,6 +37,12 @@ func Tokens() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return tokensInProfile(dir)
+}
+
+// tokensInProfile reads the localConfig_v2 team tokens of the Chromium
+// profile (or Electron user-data) directory dir.
+func tokensInProfile(dir string) (map[string]string, error) {
 	ldbPath := filepath.Join(dir, "Local Storage", "leveldb")
 	if info, err := os.Stat(ldbPath); err != nil || !info.IsDir() {
 		return nil, ErrNotSignedIn
