@@ -100,10 +100,14 @@ func main() {
 		case "--help", "-h", "help":
 			printHelp()
 			return
-		case "--add-workspace", "--browser":
-			browser, err := addWorkspaceArgs(os.Args[1:])
+		case "--add-workspace", "--browser", "--from-browser":
+			opts, err := addWorkspaceArgs(os.Args[1:])
 			if err == nil {
-				err = addWorkspace(browser)
+				if opts.fromBrowser {
+					err = addWorkspaceFromBrowserProfile(opts.profile)
+				} else {
+					err = addWorkspace(opts.browser)
+				}
 			}
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -206,6 +210,9 @@ Usage:
   slk --add-workspace     Add a Slack workspace (interactive)
   slk --add-workspace --browser
                           Add one from a browser session (no desktop app)
+  slk --add-workspace --from-browser [--profile DIR]
+                          Add the workspaces signed in to app.slack.com in
+                          terminal-browser (or the Chromium profile DIR)
   slk --remove-workspace  Remove a configured workspace (interactive)
   slk --list-workspaces   List configured workspaces (TeamID, Slug, Name)
   slk --open <permalink>  Open a Slack message link in the running slk

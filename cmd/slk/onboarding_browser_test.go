@@ -360,19 +360,26 @@ func TestDrainInput(t *testing.T) {
 func TestAddWorkspaceArgs(t *testing.T) {
 	tests := []struct {
 		args    []string
-		browser bool
+		want    addWorkspaceOpts
 		wantErr bool
 	}{
-		{[]string{"--add-workspace"}, false, false},
-		{[]string{"--add-workspace", "--browser"}, true, false},
-		{[]string{"--browser", "--add-workspace"}, true, false},
-		{[]string{"--browser"}, false, true},
-		{[]string{"--add-workspace", "--brower"}, false, true},
+		{[]string{"--add-workspace"}, addWorkspaceOpts{}, false},
+		{[]string{"--add-workspace", "--browser"}, addWorkspaceOpts{browser: true}, false},
+		{[]string{"--browser", "--add-workspace"}, addWorkspaceOpts{browser: true}, false},
+		{[]string{"--browser"}, addWorkspaceOpts{}, true},
+		{[]string{"--add-workspace", "--brower"}, addWorkspaceOpts{}, true},
+		{[]string{"--add-workspace", "--from-browser"}, addWorkspaceOpts{fromBrowser: true}, false},
+		{[]string{"--from-browser", "--add-workspace", "--profile", "/p"}, addWorkspaceOpts{fromBrowser: true, profile: "/p"}, false},
+		{[]string{"--add-workspace", "--from-browser", "--profile=/p"}, addWorkspaceOpts{fromBrowser: true, profile: "/p"}, false},
+		{[]string{"--from-browser"}, addWorkspaceOpts{}, true},
+		{[]string{"--add-workspace", "--from-browser", "--profile"}, addWorkspaceOpts{}, true},
+		{[]string{"--add-workspace", "--profile", "/p"}, addWorkspaceOpts{}, true},
+		{[]string{"--add-workspace", "--browser", "--from-browser"}, addWorkspaceOpts{}, true},
 	}
 	for _, tc := range tests {
-		browser, err := addWorkspaceArgs(tc.args)
-		if browser != tc.browser || (err != nil) != tc.wantErr {
-			t.Errorf("addWorkspaceArgs(%q) = (%v, %v), want (%v, error=%v)", tc.args, browser, err, tc.browser, tc.wantErr)
+		got, err := addWorkspaceArgs(tc.args)
+		if got != tc.want || (err != nil) != tc.wantErr {
+			t.Errorf("addWorkspaceArgs(%q) = (%+v, %v), want (%+v, error=%v)", tc.args, got, err, tc.want, tc.wantErr)
 		}
 	}
 }
